@@ -1,3 +1,4 @@
+import { Analytics } from '@vercel/analytics/react'
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { MapContainer, GeoJSON, ZoomControl } from 'react-leaflet'
 import type { Layer, LeafletMouseEvent, PathOptions } from 'leaflet'
@@ -389,6 +390,7 @@ export default function App() {
           </aside>
         )
       })()}
+      <Analytics />
     </div>
   )
 }
