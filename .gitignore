@@ -22,3 +22,8 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Generated data files (run npm run data to regenerate)
+src/data/*.json
+src/data/*.geojson
+.claude/
