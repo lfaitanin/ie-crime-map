@@ -51,6 +51,16 @@ function sumAnnual(periods: Record<string, PeriodData>, year: number): PeriodDat
   return { total, rate: rateCount > 0 ? Math.round(rateSum / rateCount * 10) / 10 : 0, groups }
 }
 
+// Average rate over a range of years
+function avgRate(periods: Record<string, PeriodData>, fromYear: number, toYear: number): number {
+  let sum = 0; let count = 0
+  for (let y = fromYear; y <= toYear; y++) {
+    const d = sumAnnual(periods, y)
+    if (d.total > 0) { sum += d.rate; count++ }
+  }
+  return count > 0 ? sum / count : 0
+}
+
 const RECENT_YEARS = Array.from({ length: 10 }, (_, i) => 2016 + i)
 function fmt(n: number) { return n.toLocaleString('en-IE') }
 
@@ -61,9 +71,11 @@ export default function App() {
   const [selected, setSelected] = useState<string | null>(null)
   const [year, setYear] = useState<number>(2025)
   const [showPanel, setShowPanel] = useState(false)
+  const [showRankings, setShowRankings] = useState(false)
   const [rankSort, setRankSort] = useState<'rate' | 'total'>('rate')
   const geoJsonRef = useRef<L.GeoJSON | null>(null)
 
+  // ── Load data ─────────────────────────────────────────────────────────
   useEffect(() => {
     Promise.all([
       fetch('/data/counties.json').then(r => r.json()),
@@ -73,6 +85,27 @@ export default function App() {
       setGeoJson(geo as GeoJsonObject)
     })
   }, [])
+
+  // ── URL sync: read on data load ────────────────────────────────────────
+  useEffect(() => {
+    if (!data) return
+    const params = new URLSearchParams(window.location.search)
+    const urlYear = params.get('year')
+    const urlCounty = params.get('county')
+    if (urlYear) setYear(Math.max(2003, Math.min(2025, +urlYear)))
+    if (urlCounty) {
+      const found = data.counties.find(c => c.name === urlCounty)
+      if (found) { setSelected(urlCounty); setShowPanel(true) }
+    }
+  }, [data])
+
+  // ── URL sync: write on change ─────────────────────────────────────────
+  useEffect(() => {
+    const params = new URLSearchParams()
+    params.set('year', year.toString())
+    if (selected) params.set('county', selected)
+    window.history.replaceState({}, '', `${window.location.pathname}?${params.toString()}`)
+  }, [selected, year])
 
   const countyStats = useMemo(() => {
     if (!data) return new Map<string, PeriodData>()
@@ -97,7 +130,7 @@ export default function App() {
   }, [data, countyStats, rankSort])
 
   const handleSelect = useCallback((county: string) => {
-    setSelected(county); setShowPanel(true)
+    setSelected(county); setShowPanel(true); setShowRankings(false)
   }, [])
 
   const styleFeature = useCallback((feature?: Feature): PathOptions => {
@@ -150,6 +183,11 @@ export default function App() {
     geoJsonRef.current?.setStyle(styleFeature as (f?: Feature) => PathOptions)
   }, [styleFeature])
 
+  // ── Share URL ─────────────────────────────────────────────────────────
+  const shareUrl = useCallback(() => {
+    navigator.clipboard.writeText(window.location.href).catch(() => {})
+  }, [])
+
   if (!data || !geoJson) {
     return (
       <div className="flex items-center justify-center h-full bg-[#0a0a0f]">
@@ -163,11 +201,142 @@ export default function App() {
 
   const groups = data.groups
 
+  // ── County detail panel content (shared mobile/desktop) ───────────────
+  const CountyPanel = () => {
+    if (!selectedCounty) return null
+    const stats = sumAnnual(selectedCounty.periods, year)
+    const prev = sumAnnual(selectedCounty.periods, year - 1)
+    const delta = prev.total > 0
+      ? Math.round(((stats.total - prev.total) / prev.total) * 100) : 0
+    const avg5yr = avgRate(selectedCounty.periods, year - 5, year - 1)
+    const trendVs5yr = avg5yr > 0
+      ? Math.round(((stats.rate - avg5yr) / avg5yr) * 100) : 0
+    const topGroup = Object.entries(stats.groups).sort((a, b) => b[1] - a[1])[0]
+    const topMeta = groups.find(g => g.key === topGroup?.[0])
+    const rank = rankings.findIndex(r => r.name === selected) + 1
+
+    return (
+      <>
+        {/* Header */}
+        <div className="px-4 pt-4 pb-3 border-b border-slate-800 flex items-start justify-between sticky top-0 bg-[#0d0d16] z-10">
+          <div>
+            <h2 className="font-bold text-base text-white">{selectedCounty.name}</h2>
+            <p className="text-[10px] text-slate-500">Pop. {fmt(selectedCounty.population)} · #{rank} nationally</p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={shareUrl}
+              title="Copy share link"
+              className="text-slate-500 hover:text-amber-400 text-sm transition-colors w-6 h-6 flex items-center justify-center rounded hover:bg-slate-800"
+            >
+              🔗
+            </button>
+            <button onClick={() => setShowPanel(false)}
+              className="text-slate-600 hover:text-slate-300 text-lg leading-none transition-colors w-6 h-6 flex items-center justify-center rounded hover:bg-slate-800">
+              ×
+            </button>
+          </div>
+        </div>
+
+        {/* Key stats */}
+        <div className="grid grid-cols-2 gap-2 p-3 border-b border-slate-800">
+          <div className="bg-slate-900/60 rounded-lg p-3 border border-slate-800">
+            <p className="text-[10px] text-slate-500 mb-1 uppercase tracking-wider">Total {year}</p>
+            <p className="text-lg font-bold text-white">{fmt(stats.total)}</p>
+            <p className={`text-[10px] font-semibold mt-0.5 ${delta > 5 ? 'text-red-400' : delta < -5 ? 'text-green-400' : 'text-slate-500'}`}>
+              {delta > 0 ? '▲' : delta < 0 ? '▼' : '→'} {Math.abs(delta)}% vs {year - 1}
+            </p>
+          </div>
+          <div className="bg-slate-900/60 rounded-lg p-3 border border-slate-800">
+            <p className="text-[10px] text-slate-500 mb-1 uppercase tracking-wider">Per 100k</p>
+            <p className="text-lg font-bold text-amber-400">{stats.rate.toFixed(1)}</p>
+            <p className={`text-[10px] font-semibold mt-0.5 ${
+              trendVs5yr > 10 ? 'text-red-400' :
+              trendVs5yr < -10 ? 'text-green-400' : 'text-slate-500'
+            }`}>
+              {trendVs5yr > 0 ? '▲' : trendVs5yr < 0 ? '▼' : '→'} {Math.abs(trendVs5yr)}% vs 5yr avg
+            </p>
+          </div>
+        </div>
+
+        {/* Top crime */}
+        {topMeta && (
+          <div className="mx-3 mt-3 p-3 rounded-lg border border-slate-800 bg-slate-900/40">
+            <p className="text-[10px] text-slate-500 mb-1.5 uppercase tracking-wider">Most common</p>
+            <div className="flex items-center gap-2">
+              <span className="w-3 h-3 rounded-full flex-shrink-0" style={{ background: topMeta.color }} />
+              <span className="text-sm font-semibold text-white">{topMeta.label}</span>
+              <span className="ml-auto text-xs text-slate-400 font-mono">{fmt(topGroup[1])}</span>
+            </div>
+          </div>
+        )}
+
+        {/* Crime breakdown bars */}
+        <div className="px-3 py-3 border-b border-slate-800 mt-1">
+          <p className="text-[10px] text-slate-500 uppercase tracking-wider mb-2.5 font-medium">Breakdown {year}</p>
+          {groups.map(g => {
+            const val = stats.groups[g.key] ?? 0
+            const pct = stats.total > 0 ? val / stats.total : 0
+            return (
+              <div key={g.key} className="mb-2">
+                <div className="flex justify-between mb-0.5">
+                  <span className="text-[11px] text-slate-400 flex items-center gap-1.5">
+                    <span className="w-1.5 h-1.5 rounded-full inline-block" style={{ background: g.color }} />
+                    {g.label}
+                  </span>
+                  <span className="text-[11px] text-slate-500 font-mono">{fmt(val)}</span>
+                </div>
+                <div className="h-1 bg-slate-800 rounded-full overflow-hidden">
+                  <div className="h-full rounded-full" style={{ width: `${pct * 100}%`, background: g.color }} />
+                </div>
+              </div>
+            )
+          })}
+        </div>
+
+        {/* Trend charts */}
+        <div className="px-3 py-3 border-b border-slate-800">
+          <p className="text-[10px] text-slate-500 uppercase tracking-wider mb-2 font-medium">Total Incidents (2016–2025)</p>
+          <ResponsiveContainer width="100%" height={110}>
+            <LineChart data={trendData} margin={{ top: 4, right: 4, bottom: 0, left: -24 }}>
+              <CartesianGrid strokeDasharray="2 4" stroke="#1e293b" />
+              <XAxis dataKey="year" tick={{ fill: '#475569', fontSize: 9 }} tickLine={false} />
+              <YAxis tick={{ fill: '#475569', fontSize: 9 }} tickLine={false} axisLine={false} />
+              <Tooltip
+                contentStyle={{ background: '#1e1e2e', border: '1px solid #334155', borderRadius: 6, fontSize: 11, padding: '6px 10px' }}
+                labelStyle={{ color: '#e2e8f0' }}
+                formatter={(v: unknown) => [fmt(Number(v)), 'Incidents']}
+              />
+              <Line type="monotone" dataKey="total" stroke="#f59e0b" strokeWidth={2} dot={false} activeDot={{ r: 3 }} />
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+
+        <div className="px-3 py-3">
+          <p className="text-[10px] text-slate-500 uppercase tracking-wider mb-2 font-medium">Rate per 100k Population</p>
+          <ResponsiveContainer width="100%" height={100}>
+            <LineChart data={trendData} margin={{ top: 4, right: 4, bottom: 0, left: -24 }}>
+              <CartesianGrid strokeDasharray="2 4" stroke="#1e293b" />
+              <XAxis dataKey="year" tick={{ fill: '#475569', fontSize: 9 }} tickLine={false} />
+              <YAxis tick={{ fill: '#475569', fontSize: 9 }} tickLine={false} axisLine={false} />
+              <Tooltip
+                contentStyle={{ background: '#1e1e2e', border: '1px solid #334155', borderRadius: 6, fontSize: 11, padding: '6px 10px' }}
+                labelStyle={{ color: '#e2e8f0' }}
+                formatter={(v: unknown) => [Number(v).toFixed(1), 'Per 100k']}
+              />
+              <Line type="monotone" dataKey="rate" stroke="#60a5fa" strokeWidth={2} dot={false} activeDot={{ r: 3 }} />
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+      </>
+    )
+  }
+
   return (
     <div className="flex h-full bg-[#0a0a0f] text-slate-200 overflow-hidden">
 
-      {/* ── Left panel ───────────────────────────────────────────────── */}
-      <aside className="w-60 flex-shrink-0 flex flex-col border-r border-slate-800 bg-[#0d0d16] overflow-y-auto">
+      {/* ── Left sidebar (desktop only) ───────────────────────────────── */}
+      <aside className="hidden md:flex w-60 flex-shrink-0 flex-col border-r border-slate-800 bg-[#0d0d16] overflow-y-auto">
 
         {/* Logo / header */}
         <div className="px-4 pt-4 pb-3 border-b border-slate-800">
@@ -254,9 +423,49 @@ export default function App() {
           </div>
         </div>
 
-        {/* Year badge */}
-        <div className="absolute bottom-8 left-4 z-[500] pointer-events-none">
+        {/* Mobile: title badge */}
+        <div className="md:hidden absolute top-3 left-3 z-[500]">
+          <div className="flex items-center gap-1.5 bg-black/70 backdrop-blur-sm border border-slate-700/40 rounded-full px-3 py-1.5 shadow-xl">
+            <span className="text-sm">🚔</span>
+            <span className="text-[11px] text-white font-semibold">Ireland Crime Map</span>
+          </div>
+        </div>
+
+        {/* Year badge (desktop only) */}
+        <div className="hidden md:block absolute bottom-8 left-4 z-[500] pointer-events-none">
           <div className="text-4xl font-black text-white/10 select-none">{year}</div>
+        </div>
+
+        {/* Mobile: floating controls */}
+        <div className="md:hidden absolute bottom-20 right-3 z-[500] flex flex-col gap-2">
+          {/* Rankings button */}
+          <button
+            onClick={() => { setShowRankings(r => !r); setShowPanel(false) }}
+            className="w-11 h-11 bg-[#0d0d16]/90 backdrop-blur-sm border border-slate-700 rounded-xl shadow-xl flex items-center justify-center text-slate-300 hover:text-white transition-colors"
+            title="County rankings"
+          >
+            <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>
+            </svg>
+          </button>
+        </div>
+
+        {/* Mobile: year slider overlay */}
+        <div className="md:hidden absolute bottom-4 left-3 right-16 z-[500]">
+          <div className="bg-black/75 backdrop-blur-sm border border-slate-700/40 rounded-xl px-3 py-2 shadow-xl">
+            <div className="flex items-center justify-between mb-1">
+              <span className="text-[10px] text-slate-500 uppercase tracking-wider font-medium">Year</span>
+              <span className="text-amber-400 font-bold text-sm">{year}</span>
+            </div>
+            <input
+              type="range" min={2003} max={2025} value={year}
+              onChange={e => setYear(+e.target.value)}
+              className="w-full h-1 accent-amber-500 cursor-pointer"
+            />
+            <div className="flex justify-between text-[9px] text-slate-600 mt-0.5">
+              <span>2003</span><span>2025</span>
+            </div>
+          </div>
         </div>
 
         <MapContainer
@@ -278,118 +487,76 @@ export default function App() {
         </MapContainer>
       </main>
 
-      {/* ── Right detail panel ────────────────────────────────────────── */}
-      {showPanel && selectedCounty && (() => {
-        const stats = sumAnnual(selectedCounty.periods, year)
-        const prev = sumAnnual(selectedCounty.periods, year - 1)
-        const delta = prev.total > 0
-          ? Math.round(((stats.total - prev.total) / prev.total) * 100) : 0
-        const topGroup = Object.entries(stats.groups).sort((a, b) => b[1] - a[1])[0]
-        const topMeta = groups.find(g => g.key === topGroup?.[0])
-        const rank = rankings.findIndex(r => r.name === selected) + 1
+      {/* ── Desktop: right detail panel ───────────────────────────────── */}
+      {showPanel && selectedCounty && (
+        <aside className="hidden md:flex w-72 flex-shrink-0 flex-col border-l border-slate-800 bg-[#0d0d16] overflow-y-auto">
+          <CountyPanel />
+        </aside>
+      )}
 
-        return (
-          <aside className="w-72 flex-shrink-0 flex flex-col border-l border-slate-800 bg-[#0d0d16] overflow-y-auto">
-            {/* Header */}
-            <div className="px-4 pt-4 pb-3 border-b border-slate-800 flex items-start justify-between sticky top-0 bg-[#0d0d16] z-10">
-              <div>
-                <h2 className="font-bold text-base text-white">{selectedCounty.name}</h2>
-                <p className="text-[10px] text-slate-500">Pop. {fmt(selectedCounty.population)} · #{rank} nationally</p>
-              </div>
-              <button onClick={() => setShowPanel(false)}
-                className="text-slate-600 hover:text-slate-300 text-lg leading-none mt-0.5 transition-colors w-6 h-6 flex items-center justify-center rounded hover:bg-slate-800">
-                ×
-              </button>
+      {/* ── Mobile: county bottom sheet ───────────────────────────────── */}
+      {showPanel && selectedCounty && (
+        <div className="md:hidden fixed inset-x-0 bottom-0 z-[600] bg-[#0d0d16] border-t border-slate-700 rounded-t-2xl shadow-2xl overflow-y-auto"
+          style={{ maxHeight: '70vh' }}
+        >
+          {/* Drag handle */}
+          <div className="flex justify-center pt-2 pb-1">
+            <div className="w-10 h-1 bg-slate-700 rounded-full" />
+          </div>
+          <CountyPanel />
+        </div>
+      )}
+
+      {/* ── Mobile: rankings bottom sheet ─────────────────────────────── */}
+      {showRankings && (
+        <>
+          <div
+            className="md:hidden fixed inset-0 z-[590] bg-black/40"
+            onClick={() => setShowRankings(false)}
+          />
+          <div className="md:hidden fixed inset-x-0 bottom-0 z-[600] bg-[#0d0d16] border-t border-slate-700 rounded-t-2xl shadow-2xl overflow-y-auto"
+            style={{ maxHeight: '70vh' }}
+          >
+            <div className="flex justify-center pt-2 pb-1">
+              <div className="w-10 h-1 bg-slate-700 rounded-full" />
             </div>
-
-            {/* Key stats */}
-            <div className="grid grid-cols-2 gap-2 p-3 border-b border-slate-800">
-              <div className="bg-slate-900/60 rounded-lg p-3 border border-slate-800">
-                <p className="text-[10px] text-slate-500 mb-1 uppercase tracking-wider">Total {year}</p>
-                <p className="text-lg font-bold text-white">{fmt(stats.total)}</p>
-                <p className={`text-[10px] font-semibold mt-0.5 ${delta > 5 ? 'text-red-400' : delta < -5 ? 'text-green-400' : 'text-slate-500'}`}>
-                  {delta > 0 ? '▲' : delta < 0 ? '▼' : '→'} {Math.abs(delta)}% vs {year - 1}
-                </p>
-              </div>
-              <div className="bg-slate-900/60 rounded-lg p-3 border border-slate-800">
-                <p className="text-[10px] text-slate-500 mb-1 uppercase tracking-wider">Per 100k</p>
-                <p className="text-lg font-bold text-amber-400">{stats.rate.toFixed(1)}</p>
-                <p className="text-[10px] text-slate-500 mt-0.5">annual avg</p>
-              </div>
-            </div>
-
-            {/* Top crime */}
-            {topMeta && (
-              <div className="mx-3 mt-3 p-3 rounded-lg border border-slate-800 bg-slate-900/40">
-                <p className="text-[10px] text-slate-500 mb-1.5 uppercase tracking-wider">Most common</p>
+            <div className="px-4 pt-2 pb-3">
+              <div className="flex items-center justify-between mb-3">
+                <span className="text-sm font-bold text-white">County Rankings — {year}</span>
                 <div className="flex items-center gap-2">
-                  <span className="w-3 h-3 rounded-full flex-shrink-0" style={{ background: topMeta.color }} />
-                  <span className="text-sm font-semibold text-white">{topMeta.label}</span>
-                  <span className="ml-auto text-xs text-slate-400 font-mono">{fmt(topGroup[1])}</span>
+                  <button
+                    onClick={() => setRankSort(s => s === 'rate' ? 'total' : 'rate')}
+                    className="text-[10px] text-slate-600 hover:text-slate-400 border border-slate-700 rounded px-1.5 py-0.5 transition-colors"
+                  >
+                    {rankSort === 'rate' ? '/100k' : 'total'} ⇅
+                  </button>
+                  <button onClick={() => setShowRankings(false)} className="text-slate-500 text-xl leading-none">×</button>
                 </div>
               </div>
-            )}
-
-            {/* Crime breakdown bars */}
-            <div className="px-3 py-3 border-b border-slate-800 mt-1">
-              <p className="text-[10px] text-slate-500 uppercase tracking-wider mb-2.5 font-medium">Breakdown {year}</p>
-              {groups.map(g => {
-                const val = stats.groups[g.key] ?? 0
-                const pct = stats.total > 0 ? val / stats.total : 0
-                return (
-                  <div key={g.key} className="mb-2">
-                    <div className="flex justify-between mb-0.5">
-                      <span className="text-[11px] text-slate-400 flex items-center gap-1.5">
-                        <span className="w-1.5 h-1.5 rounded-full inline-block" style={{ background: g.color }} />
-                        {g.label}
-                      </span>
-                      <span className="text-[11px] text-slate-500 font-mono">{fmt(val)}</span>
-                    </div>
-                    <div className="h-1 bg-slate-800 rounded-full overflow-hidden">
-                      <div className="h-full rounded-full" style={{ width: `${pct * 100}%`, background: g.color }} />
-                    </div>
-                  </div>
-                )
-              })}
+              {rankings.slice(0, 26).map((c, i) => (
+                <button
+                  key={c.name}
+                  onClick={() => handleSelect(c.name)}
+                  className={`w-full flex items-center gap-2 px-2 py-2 rounded mb-1 text-left transition-all ${
+                    c.name === selected
+                      ? 'bg-amber-500/15 border border-amber-500/25 text-white'
+                      : 'hover:bg-slate-800/50 text-slate-400'
+                  }`}
+                >
+                  <span className={`text-xs w-5 text-center font-bold tabular-nums ${
+                    i === 0 ? 'text-red-400' : i === 1 ? 'text-orange-400' : i === 2 ? 'text-amber-500' : 'text-slate-600'
+                  }`}>{i + 1}</span>
+                  <span className="text-sm flex-1">{c.name}</span>
+                  <span className="text-xs font-mono text-slate-400">
+                    {rankSort === 'rate' ? `${c.rate?.toFixed(0)}/100k` : `${((c.total ?? 0) / 1000).toFixed(1)}k`}
+                  </span>
+                </button>
+              ))}
             </div>
+          </div>
+        </>
+      )}
 
-            {/* Trend charts */}
-            <div className="px-3 py-3 border-b border-slate-800">
-              <p className="text-[10px] text-slate-500 uppercase tracking-wider mb-2 font-medium">Total Incidents (2016–2025)</p>
-              <ResponsiveContainer width="100%" height={110}>
-                <LineChart data={trendData} margin={{ top: 4, right: 4, bottom: 0, left: -24 }}>
-                  <CartesianGrid strokeDasharray="2 4" stroke="#1e293b" />
-                  <XAxis dataKey="year" tick={{ fill: '#475569', fontSize: 9 }} tickLine={false} />
-                  <YAxis tick={{ fill: '#475569', fontSize: 9 }} tickLine={false} axisLine={false} />
-                  <Tooltip
-                    contentStyle={{ background: '#1e1e2e', border: '1px solid #334155', borderRadius: 6, fontSize: 11, padding: '6px 10px' }}
-                    labelStyle={{ color: '#e2e8f0' }}
-                    formatter={(v: unknown) => [fmt(Number(v)), 'Incidents']}
-                  />
-                  <Line type="monotone" dataKey="total" stroke="#f59e0b" strokeWidth={2} dot={false} activeDot={{ r: 3 }} />
-                </LineChart>
-              </ResponsiveContainer>
-            </div>
-
-            <div className="px-3 py-3">
-              <p className="text-[10px] text-slate-500 uppercase tracking-wider mb-2 font-medium">Rate per 100k Population</p>
-              <ResponsiveContainer width="100%" height={100}>
-                <LineChart data={trendData} margin={{ top: 4, right: 4, bottom: 0, left: -24 }}>
-                  <CartesianGrid strokeDasharray="2 4" stroke="#1e293b" />
-                  <XAxis dataKey="year" tick={{ fill: '#475569', fontSize: 9 }} tickLine={false} />
-                  <YAxis tick={{ fill: '#475569', fontSize: 9 }} tickLine={false} axisLine={false} />
-                  <Tooltip
-                    contentStyle={{ background: '#1e1e2e', border: '1px solid #334155', borderRadius: 6, fontSize: 11, padding: '6px 10px' }}
-                    labelStyle={{ color: '#e2e8f0' }}
-                    formatter={(v: unknown) => [Number(v).toFixed(1), 'Per 100k']}
-                  />
-                  <Line type="monotone" dataKey="rate" stroke="#60a5fa" strokeWidth={2} dot={false} activeDot={{ r: 3 }} />
-                </LineChart>
-              </ResponsiveContainer>
-            </div>
-          </aside>
-        )
-      })()}
       <Analytics />
     </div>
   )
